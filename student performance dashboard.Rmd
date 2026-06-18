@@ -1,0 +1,619 @@
+---
+title: "studentscorces"
+author: "Jayindi Samarawickrama"
+date: "2026-06-18"
+output: html_document
+---
+
+```{r}
+#=======================#
+# STUDENT PERFROMANCEE #
+#=======================#
+
+library(shiny)
+library(shinydashboard)
+library(tidyverse)
+library(ggplot2)
+library(plotly)
+library(DT)
+library(scales)
+
+#=============================#
+# 1. Data Loading & Cleaning #
+#=============================#
+
+df_raw = read.csv("student-scorces.csv")
+
+df = df_raw %>%
+  #Convert logical columns
+  mutate(
+    part_time_job          = as.logical(part_time_job),
+    extracurricular_activities = as.logical(extracurricular_activities),
+    # Compute average score across all 7 subjects
+    avg_score = rowMeans(select(., math_score, history_score, physics_score,
+                                chemistry_score, biology_score,
+                                english_score, geography_score)),
+    
+    # Grade category
+    grade = case_when(
+      avg_score >= 90 ~ "A",
+      avg_score >= 75 ~ "B",
+      avg_score >= 60 ~ "C",
+      TRUE            ~ "D"
+    ),
+
+    # Absence category
+    absence_cat = case_when(
+      absence_days <= 2  ~ "Low (0-2)",
+      absence_days <= 5  ~ "Medium (3-5)",
+      TRUE               ~ "High (6+)"
+    )
+
+  ) %>%
+  filter(!is.na(avg_score))  
+
+# Top careers for filter
+top_careers <- df %>%
+  count(career_aspiration, sort = TRUE) %>%
+  filter(n >= 15) %>%
+  pull(career_aspiration)
+
+
+
+#==================#
+# Colour Palette #
+#==================#
+COL_PRIMARY  <- "#84aecc"
+COL_ACCENT   <- "#f3b399"
+COL_SUCCESS  <- "#9ed6ae"
+COL_DANGER   <- "#f49a9a"
+COL_PURPLE   <- "#bfaeec"
+GRADE_COLS   <- c("A" = "#a2d2b0", "B" = "#A8C5DA",
+                  "C" = "#f4a484", "D" = "#F4A8A8")
+
+
+#=====#
+# UI #
+#=====#
+
+ui = dashboardPage(
+    skin = "blue",
+
+
+    dashboardHeader(
+        title = span(icon("graduation-cap"),"Student Performance Analytics"),
+        titleWidth =300
+    ),
+
+     #---Sidebar---#
+      dashboardSidebar(
+    width = 240,
+    sidebarMenu(
+      menuItem("Overview",        tabName = "overview",    icon = icon("home")),
+      menuItem("Explore Data",    tabName = "explore",     icon = icon("chart-bar")),
+      menuItem("Regression Model",tabName = "regression",  icon = icon("chart-line")),
+      menuItem("Data Table",      tabName = "datatable",   icon = icon("table"))
+    ),
+    hr(),
+
+    #---Global Filters---#
+     tags$div(style = "padding: 12px;",
+      tags$h5(style = "color:#ccc; margin-bottom:8px;", "🔧 Global Filters"),
+      selectInput("gender_filter", "Gender:",
+                  choices = c("All", "Male", "Female"), selected = "All"),
+      checkboxInput("parttimejob_filter", "Has Part-Time Job", value = FALSE),
+      checkboxInput("extracurr_filter",   "In Extracurricular", value = FALSE),
+      sliderInput("study_hours_filter", "Min Study Hours/Week:",
+                  min = 0, max = max(df$weekly_self_study_hours),
+                  value = 0, step = 1)
+    )
+  ),
+  #---Body---#
+  dashboardBody(
+
+    #Custom  CSS
+    tags$head(tags$style(HTML("
+    .kpi-box { border-radius: 12px; padding: 20px 22px; color: #375062;
+                 margin-bottom: 14px; box-shadow: 0 2px 8px rgba(0,0,0,0.08); }
+      .kpi-label { font-size: 14px; color: #829eb6; margin-bottom: 6px; font-weight: 700; }
+      .kpi-value { font-size: 30px; font-weight: 700; line-height: 1.1; color: #2c3e50; }
+      .kpi-sub   { font-size: 14px; color: #7a8e9f; margin-top: 6px; }
+      .section-title { font-size: 18px; font-weight: 700; color: #5a6e7f;
+                       margin: 12px 0 16px 0; border-left: 6px solid #A8C5DA;
+                       padding-left: 12px; }
+      .box { border-top: 4px solid #A8C5DA !important; }
+      .story-block { background:#fdfbff; border-radius:10px; padding:16px 18px;
+                     font-size:16px; color:#444; line-height:1.7;
+                     border-left: 6px solid #9cc2dd; margin-bottom: 14px; }
+    "))),
+    tabItems(
+
+        #=====================#
+        # tab 01 - Overview #
+        #=====================#
+        tabItem(tabName = "overview",
+        
+        # KPI Cards Row
+         fluidRow(
+          column(3, uiOutput("kpi_students")),
+          column(3, uiOutput("kpi_avg_score")),
+          column(3, uiOutput("kpi_top_grade")),
+          column(3, uiOutput("kpi_avg_study"))
+        ),
+
+        # Story Block
+        fluidRow(
+          column(12,
+            div(class = "story-block",
+              "📖 ", tags$b("What's this dashboard about?"), " — ",
+              "We explore a dataset of ", tags$b("599 students"),
+              " to understand what drives academic performance. ",
+              "Using Simple Linear Regression, we discover that ",
+              tags$b("weekly self-study hours"), " is the single strongest ",
+              "predictor of average scores. Explore the tabs to see ",
+              "how gender, career aspirations, and absence patterns shape student outcomes."
+            )
+          )
+        ),
+         fluidRow(
+          # Score distribution
+          box(title = "Average Score Distribution", width = 8, solidHeader = TRUE,
+              status = "primary", plotlyOutput("hist_avg_score", height = 300)),
+
+          # Gender Pie
+          box(title = " Gender Split", width = 4, solidHeader = TRUE,
+              status = "info", plotlyOutput("pie_gender", height = 300)),
+ 
+          # Grade donut
+          box(title = " Grade Distribution", width = 4, solidHeader = TRUE,
+              status = "success", plotlyOutput("pie_grade", height = 300))
+        ),
+        
+        fluidRow(
+          # Subject bar
+          box(title = " Average Score by Subject", width = 9, solidHeader = TRUE,
+              status = "warning", plotlyOutput("bar_subjects", height = 300)),
+
+           # Part-time job box
+          box(title = " Part-Time Job vs Average Score", width = 7,
+              solidHeader = TRUE, status = "danger",
+              plotlyOutput("box_parttimejob", height = 300))
+        )
+      ), 
+
+      #=========================#
+      # tab 02 - Explore Data #
+      #=========================#
+
+      tabItem(tabName = "explore",
+      
+      fluidRow(
+        column(12,div(class = "section-title","Deep Dive - Explore Patterns"))
+      ),
+       
+      fluidRow(
+          box(title = " Absence Days vs Average Score", width = 6,
+              solidHeader = TRUE, status = "primary",
+              plotlyOutput("scatter_absence", height = 300)),
+ 
+          box(title = " Career Aspiration vs Avg Score (Top 10)", width = 6,
+              solidHeader = TRUE, status = "info",
+              plotlyOutput("bar_career", height = 300))
+        ),
+
+      fluidRow(
+          box(title = " Extracurricular Activities vs Performance", width = 5,
+              solidHeader = TRUE, status = "success",
+              plotlyOutput("bar_extracurr", height = 280)),
+ 
+          box(title = " Study Hours Distribution", width = 7,
+              solidHeader = TRUE, status = "warning",
+              plotlyOutput("hist_study", height = 280))
+        ),
+ 
+      fluidRow(
+          box(title = "️f Subject Score Heatmap by Grade", width = 12,
+              solidHeader = TRUE, status = "danger",
+              plotlyOutput("heatmap_grade", height = 320))
+        )
+      ), 
+      
+
+      #=====================#
+      # Tab 03- Regression #
+      #=====================#
+      tabItem(tabName = "regression",
+      
+      
+    fluidRow(
+        column(12,div(class = "section-title",
+        "Simple Linear Regression -Study hours -> Avg Score"))
+    ),
+    
+    # Model KPI cards 
+    fluidRow(
+        column(3, uiOutput("kpi_r2")),
+          column(3, uiOutput("kpi_slope")),
+          column(3, uiOutput("kpi_intercept")),
+          column(3, uiOutput("kpi_pvalue"))
+        ),
+
+            fluidRow(
+          box(title = " Regression Plot — Study Hours vs Average Score",
+              width = 10, solidHeader = TRUE, status = "primary",
+              plotlyOutput("scatter_regression", height = 400)),
+ 
+          box(title = " Predict Your Score", width = 6,
+              solidHeader = TRUE, status = "success",
+              div(style = "padding: 12px;",
+                sliderInput("pred_hours", "Your weekly study hours:",
+                            min = 0, max = 20, value = 10, step = 1),
+                hr(),
+                uiOutput("prediction_output"),
+                hr(),
+                div(class = "story-block", style = "font-size:14px;",
+                  " Move the slider to see what average score the model predicts
+                   for a student who studies that many hours per week.")
+              )
+          )
+        ),
+ 
+     fluidRow(
+          box(title = " Residual Plot — Checking Model Fit", width = 8,
+              solidHeader = TRUE, status = "warning",
+              plotlyOutput("residual_plot", height = 300)),
+ 
+          box(title = " Model Interpretation", width = 8,
+              solidHeader = TRUE, status = "info",
+              div(style = "padding: 16px; font-size: 16px; line-height: 2.0;",
+                uiOutput("model_story")
+              )
+          )
+        )
+      ),
+
+      #=======================#
+      # Tab 04 - Data Table #
+      #========================#
+      tabItem(tabName = "datatable",
+        fluidRow(
+          box(title = "Full Student Dataset", width = 12,
+              solidHeader = TRUE, status = "primary",
+              DTOutput("data_table"))
+        )
+      )
+    ) 
+  )
+) 
+
+#=========#
+# Server #
+#=========#
+server = function(input,output,session){
+
+    # ---- Reactive filtered data ----#
+  filtered_df <- reactive({
+    d <- df
+    if (input$gender_filter != "All") d <- d %>% filter(gender == input$gender_filter)
+    if (input$parttimejob_filter)    d <- d %>% filter(part_time_job == TRUE)
+    if (input$extracurr_filter)      d <- d %>% filter(extracurricular_activities == TRUE)
+    d <- d %>% filter(weekly_self_study_hours >= input$study_hours_filter)
+    d
+  })
+ 
+  # ---- SLR Model (reactive to filter) ----
+  slr_model <- reactive({
+    lm(avg_score ~ weekly_self_study_hours, data = filtered_df())
+  }) 
+  #======================#
+  # KPI Card - Overview #
+  #======================#
+
+  kpi_card = function(label,value,sub = "", bg =COL_PRIMARY){
+    div(class = "kpi-box",style = paste0("background:",bg,";"),
+      div(class = "kpi-label",label),
+      div(class = "kpi-value",value),
+      if(nchar(sub)> 0)div(class = "kpi-sub",sub)
+      )
+  }
+
+  output$kpi_students <- renderUI({
+    n <- nrow(filtered_df())
+    kpi_card(" Total Students", format(n, big.mark = ","), "in filtered dataset", COL_PRIMARY)
+  })
+  output$kpi_avg_score <- renderUI({
+    v <- round(mean(filtered_df()$avg_score), 1)
+    kpi_card(" Average Score", paste0(v, "%"), "across all subjects", COL_ACCENT)
+  })
+  output$kpi_top_grade <- renderUI({
+    pct <- round(mean(filtered_df()$grade == "A") * 100, 1)
+    kpi_card(" Grade A Students", paste0(pct, "%"), "scored 90% or above", COL_SUCCESS)
+  })
+  output$kpi_avg_study <- renderUI({
+    v <- round(mean(filtered_df()$weekly_self_study_hours), 1)
+    kpi_card("Avg Study Hours", paste0(v, " hrs/wk"), "per student", COL_PURPLE)
+  })
+
+  #=================#
+  # Overview Plots #
+  #=================#
+   output$hist_avg_score <- renderPlotly({
+    p <- ggplot(filtered_df(), aes(x = avg_score, fill = grade)) +
+      geom_histogram(binwidth = 6, color = "white", alpha = 0.85) +
+      scale_fill_manual(values = GRADE_COLS, name = "Grade") +
+      labs(x = "Average Score (%)", y = "Number of Students") +
+      theme_minimal(base_size = 12)
+    ggplotly(p, tooltip = c("x", "y", "fill")) %>%
+      layout(legend = list(orientation = "h", y = -0.2))
+  })
+
+   output$pie_gender <- renderPlotly({
+    d <- filtered_df() %>% count(gender)
+    plot_ly(d, labels = ~gender, values = ~n, type = "pie",
+            marker = list(colors = c(COL_PRIMARY, COL_ACCENT)),
+            textinfo = "label+percent") %>%
+      layout(showlegend = FALSE, margin = list(t = 10, b = 10))
+  })
+ 
+ output$pie_grade <- renderPlotly({
+    d <- filtered_df() %>% count(grade)
+    plot_ly(d, labels = ~grade, values = ~n, type = "pie", hole = 0.45,
+            marker = list(colors = unname(GRADE_COLS)),
+            textinfo = "label+percent") %>%
+      layout(showlegend = FALSE, margin = list(t = 10, b = 10))
+  })
+
+   output$bar_subjects <- renderPlotly({
+    subjects <- filtered_df() %>%
+      summarise(across(ends_with("_score") & !starts_with("avg"), mean)) %>%
+      pivot_longer(everything(), names_to = "subject", values_to = "mean_score") %>%
+      mutate(subject = str_to_title(str_remove(subject, "_score")))
+ 
+    p <- ggplot(subjects, aes(x = reorder(subject, mean_score), y = mean_score,
+                               fill = mean_score)) +
+      geom_col(show.legend = FALSE, width = 0.8) +
+      geom_text(aes(label = round(mean_score, 1)), hjust = -0.1, size = 3.7) +
+      scale_fill_gradient(low = COL_ACCENT, high = COL_PRIMARY) +
+      coord_flip() +
+      labs(x = NULL, y = "Average Score (%)") +
+      theme_minimal(base_size = 12) +
+      ylim(0, 110)
+    ggplotly(p, tooltip = c("x", "y"))
+  })
+
+  output$box_parttimejob <- renderPlotly({
+    d <- filtered_df() %>%
+      mutate(job = ifelse(part_time_job, "Has Job", "No Job"))
+    p <- ggplot(d, aes(x = job, y = avg_score, fill = job)) +
+      geom_boxplot(alpha = 0.75, outlier.colour = COL_DANGER) +
+      scale_fill_manual(values = c("Has Job" = COL_DANGER, "No Job" = COL_SUCCESS)) +
+      labs(x = NULL, y = "Average Score (%)") +
+      theme_minimal(base_size = 12) +
+      theme(legend.position = "none")
+    ggplotly(p, tooltip = c("x", "y"))
+  })
+ 
+
+  #===============#
+  # Explore Plot #
+  #===============#
+ output$scatter_absence <- renderPlotly({
+    p <- ggplot(filtered_df(), aes(x = absence_days, y = avg_score,
+                                    color = grade, text = paste0(first_name, " ", last_name))) +
+      geom_jitter(alpha = 0.6, width = 0.2) +
+      geom_smooth(method = "lm", se = TRUE, color = COL_DANGER, fill = "#f9cfcf") +
+      scale_color_manual(values = GRADE_COLS) +
+      labs(x = "Absence Days", y = "Average Score (%)", color = "Grade") +
+      theme_minimal(base_size = 12)
+    ggplotly(p, tooltip = c("text", "x", "y"))
+  })
+
+  output$bar_career <- renderPlotly({
+    d <- filtered_df() %>%
+      group_by(career_aspiration) %>%
+      summarise(mean_score = round(mean(avg_score), 1), n = n()) %>%
+      filter(n >= 10) %>%
+      arrange(desc(mean_score)) %>%
+      head(10)
+ 
+      p <- ggplot(d, aes(x = reorder(career_aspiration, mean_score),
+                        y = mean_score, fill = mean_score)) +
+      geom_col(width = 0.65, show.legend = FALSE) +
+      geom_text(aes(label = mean_score), hjust = -0.1, size = 3.2) +
+      scale_fill_gradient(low = "#D4E8F4", high = COL_PRIMARY) +
+      coord_flip() +
+      labs(x = NULL, y = "Average Score (%)") +
+      ylim(0, 110) +
+      theme_minimal(base_size = 12)
+    ggplotly(p, tooltip = c("x", "y"))
+  })
+  output$bar_extracurr <- renderPlotly({
+    d<- filtered_df() %>%
+    mutate(extra = ifelse (extracurricular_activities,"YES","NO")) %>%
+    group_by(extra,grade)%>%
+    summarise(count =n(),.group = "drop")
+
+    p <- ggplot(d,aes(x = extra, y = count, fill= grade))+
+    geom_col(position = "fill", width = 0.6)+
+    scale_fill_manual(values = GRADE_COLS)+
+    scale_y_continuous(labels = percent)+
+    labs(x = "Extracurricular Activities", y= "Proportion", fill="Grade")+
+    theme_minimal(base_size= 12)
+    ggplotly(p,tooltip= c("x","y","fill"))
+  })
+
+ output$hist_study <- renderPlotly({
+   p <- ggplot(filtered_df(), aes(x = weekly_self_study_hours, fill = grade)) +
+      geom_histogram(binwidth = 1, color = "white", alpha = 0.85) +
+      scale_fill_manual(values = GRADE_COLS) +
+      labs(x = "Weekly Self-Study Hours", y = "Number of Students", fill = "Grade") +
+      theme_minimal(base_size = 12)
+    ggplotly(p, tooltip = c("x", "y", "fill")) %>%
+      layout(barmode = "stack", legend = list(orientation = "h", y = -0.4))
+  })
+
+  output$heatmap_grade <- renderPlotly({
+    subjects <- c("math_score","history_score","physics_score",
+                  "chemistry_score","biology_score","english_score","geography_score")
+    d <- filtered_df() %>%
+      group_by(grade) %>%
+      summarise(across(all_of(subjects), mean)) %>%
+      pivot_longer(-grade, names_to = "subject", values_to = "score") %>%
+      mutate(subject = str_to_title(str_remove(subject, "_score")))
+ 
+    plot_ly(d, x = ~subject, y = ~grade, z = ~score, type = "heatmap",
+            colorscale = list(list(0, "#FFF8F0"), list(1, "#A8C5DA")),
+            text = ~round(score, 1), texttemplate = "%{text}",
+            hovertemplate = "Grade: %{y}<br>Subject: %{x}<br>Score: %{z:.1f}<extra></extra>") %>%
+      layout(xaxis = list(title = "Subject"), yaxis = list(title = "Grade"))
+  })
+ 
+
+ #=================#
+ # Regression Tab #
+ #=================#
+
+
+ #KPI cards- model stats
+ output$kpi_r2 <- renderUI({
+  m <- summary (slr_model())
+  kpi_card("R² (Model Fit)", round(m$r.squared, 3),
+             "variance explained", COL_PRIMARY)
+  })
+  output$kpi_slope <- renderUI({
+    m <- coef(slr_model())
+    kpi_card("Slpoe(β₁)", round(m[2], 3),
+             "score gain per study hour", COL_SUCCESS)
+  })
+   output$kpi_intercept <- renderUI({
+    m <- coef(slr_model())
+    kpi_card(" Intercept (β₀)", round(m[1], 2),
+             "base score at 0 hours", COL_ACCENT)
+  })
+   output$kpi_pvalue <- renderUI({
+    m <- summary(slr_model())
+    pv <- pf(m$fstatistic[1], m$fstatistic[2], m$fstatistic[3], lower.tail = FALSE)
+    kpi_card(" p-value", format(pv, scientific = TRUE, digits = 2),
+             "statistically significant", COL_PURPLE)
+  })
+   # Regression scatter
+  output$scatter_regression <- renderPlotly({
+    d    <- filtered_df()
+    mdl  <- slr_model()
+    pred <- predict(mdl, interval = "confidence")
+    d$fit <- pred[, "fit"]
+    d$lwr <- pred[, "lwr"]
+    d$upr <- pred[, "upr"]
+    d$name <- paste0(d$first_name, " ", d$last_name)
+ 
+    p <- ggplot(d, aes(x = weekly_self_study_hours, y = avg_score)) +
+      geom_ribbon(aes(ymin = lwr, ymax = upr), fill = COL_PRIMARY, alpha = 0.15) +
+      geom_point(aes(color = grade, text = name), alpha = 0.65, size = 2) +
+      geom_line(aes(y = fit), color = COL_DANGER, linewidth = 1.1) +
+      scale_color_manual(values = GRADE_COLS, name = "Grade") +
+      labs(x = "Weekly Self-Study Hours", y = "Average Score (%)") +
+      theme_minimal(base_size = 13)
+    ggplotly(p, tooltip = c("text", "x", "y")) %>%
+      layout(legend = list(orientation = "h", y = -0.4))
+  })
+  #Prediction Output
+  output$prediction_output <- renderUI({
+    hrs <- input$pred_hours
+    pred <- predict(slr_model(),newdata = data.frame(weekly_self_study_hours=hrs),
+               interval= "prediction")
+    fit <- round(pred[1,"fit"],1)
+    lower <-round(pred[1,"lwr"],1)
+    upr <-round(pred[1,"upr"],1)
+    grade_pred <- case_when(fit >= 90~"A",fit>=75 ~ "B",
+                            fit >=60 ~"C",TRUE~"D")
+    tagList(
+      tags$h3(style = "text-align:center; color:#5a6e7f;",
+              paste0("Predicted Score: ", fit, "%")),
+      tags$p(style = "text-align:center; color:#777; font-size:13px;",
+             paste0("95% range: ", lower, "% - ", upr, "%")),
+      tags$h4(style = paste0("text-align:center; color:",
+                             ifelse(fit >= 75, COL_SUCCESS, COL_DANGER), ";"),
+              paste0("Expected Grade: ", grade_pred))
+    )
+  })
+
+
+  #Residual Plot
+  output$residual_plot <- renderPlotly({
+    d <- filtered_df()
+    d$fitted   <- fitted(slr_model())
+    d$residuals <- residuals(slr_model())
+ 
+    p <- ggplot(d, aes(x = fitted, y = residuals)) +
+      geom_point(alpha = 0.5, color = COL_PRIMARY) +
+      geom_hline(yintercept = 0, color = COL_DANGER, linetype = "dashed", linewidth = 1) +
+      labs(x = "Fitted Values", y = "Residuals",
+           title = "Residuals should scatter randomly around 0") +
+      theme_minimal(base_size = 12)
+    ggplotly(p, tooltip = c("x", "y"))
+  })
+
+  # Model story text
+  output$model_story <- renderUI({
+    m    <- summary(slr_model())
+    b0   <- round(coef(slr_model())[1], 2)
+    b1   <- round(coef(slr_model())[2], 3)
+    r2   <- round(m$r.squared, 3)
+    pv   <- pf(m$fstatistic[1], m$fstatistic[2], m$fstatistic[3], lower.tail = FALSE)
+ 
+     tagList(
+      tags$p(tags$b(" The Equation:")),
+      tags$blockquote(style = "font-family:monospace; background:#F4F8FF;
+                      padding:8px 12px; border-radius:6px;",
+        paste0("Avg Score = ", b0, " + ", b1, " × Study Hours")),
+      tags$p("For every additional hour a student studies per week, their average score increases by approximately ",
+             tags$b(paste0(b1, " percentage points.")), " The R² of ",
+             tags$b(r2), " means study hours alone explain ",
+             tags$b(paste0(round(r2 * 100, 1), "%")), " of the variation in scores."),
+      tags$p("The p-value (", tags$b(format(pv, scientific = TRUE, digits = 2)),
+             ") is far below 0.05, confirming this is a ",
+             tags$b("statistically significant"), " relationship — not just chance."),
+      tags$p(style = "color:#888;",
+             " Note: correlation ≠ causation. Other factors (absences, job, activities) also matter.")
+    )
+  })
+
+
+  #=============#
+  # Data Table #
+  #=============#
+
+  output$data_table <- renderDT({
+    d <- filtered_df() %>%
+      select(first_name, last_name, gender, absence_days,
+             weekly_self_study_hours, part_time_job,
+             extracurricular_activities, avg_score, grade, career_aspiration) %>%
+
+     rename(
+        "First Name"    = first_name,
+        "Last Name"     = last_name,
+        "Gender"        = gender,
+        "Absences"      = absence_days,
+        "Study Hrs/Wk"  = weekly_self_study_hours,
+        "Part-Time Job" = part_time_job,
+        "Extracurricular" = extracurricular_activities,
+        "Avg Score (%)" = avg_score,
+        "Grade"         = grade,
+        "Career"        = career_aspiration
+      ) %>%
+      mutate(`Avg Score (%)` = round(`Avg Score (%)`, 1))
+
+
+    datatable(d, filter = "top", options = list(pageLength = 16, scrollX = TRUE),
+              rownames = FALSE) %>%
+      formatStyle("Grade",
+        backgroundColor = styleEqual(c("A","B","C","D"),
+                                     c("#a3cdb1","#b6e1fe","#faeb9e","#FFD4D8")))
+  })
+ 
+} # end server
+ 
+shinyApp(ui = ui, server = server)      
+  
+```
+
